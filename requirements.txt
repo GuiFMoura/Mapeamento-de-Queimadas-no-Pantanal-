@@ -1,0 +1,5 @@
+tensorflow
+rasterio
+opencv-python-headless
+scikit-learn
+matplotlib

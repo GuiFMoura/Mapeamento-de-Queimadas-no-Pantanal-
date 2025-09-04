@@ -1,0 +1,99 @@
+// ============================================================================
+//         SCRIPT GEE OTIMIZADO - EXPORTAÇÃO DE 100 TILES
+//              AGOSTO DE 2024 / RESOLUÇÃO DE 20m
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// ETAPA 1: CONFIGURAÇÃO DO PROJETO E DA EXPORTAÇÃO
+// ----------------------------------------------------------------------------
+
+// PARÂMETROS PRINCIPAIS
+var RESOLUCAO_ALVO_METROS = 20;
+var DIMENSAO_ALVO_PIXELS = 512;
+var NUMERO_DE_TILES = 100;
+var PERIODO_INICIAL = '2024-08-01'; // Data de início da análise
+var PERIODO_FINAL = '2024-08-31';   // Data de fim da análise
+var PASTA_DRIVE = 'GEE_Queimadas_Agosto_2024';
+var PROJECAO_SAIDA = 'EPSG:32721'; // CRS consistente para a região (UTM Zona 21S)
+
+// GEOMETRIA DA ÁREA DE INTERESSE (ROI)
+var roi = ee.Geometry.Polygon(
+    [[[-57.72894879046612, -19.75684241797791],
+      [-57.03131695452862, -19.75684241797791],
+      [-57.03131695452862, -19.280515394797085],
+      [-57.72894879046612, -19.280515394797085],
+      [-57.72894879046612, -19.75684241797791]]]);
+
+// ----------------------------------------------------------------------------
+// ETAPA 2: PROCESSAMENTO DA IMAGEM COM SELEÇÃO DE BANDAS
+// ----------------------------------------------------------------------------
+
+// Define as 6 bandas base que queremos usar, garantindo a ordem
+var bandas_base = ['B2', 'B3', 'B4', 'B8', 'B11', 'B12'];
+
+// Função para mascarar nuvens e sombras e selecionar as bandas corretas
+function mascaraNuvens(image) {
+  var scl = image.select('SCL');
+  var classesProblematicas = [3, 8, 9, 10]; // Sombra, Nuvens, Cirrus
+  var mascara = scl.remap(classesProblematicas, ee.List.repeat(0, classesProblematicas.length), 1);
+  return image.updateMask(mascara)
+              .select(bandas_base) // <-- Seleciona apenas as bandas de interesse
+              .divide(10000);     // Normaliza a reflectância para valores entre 0 e 1
+}
+
+// Acessa a coleção, filtra e cria a imagem composta
+var colecao_filtrada = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+    .filterBounds(roi)
+    .filterDate(PERIODO_INICIAL, PERIODO_FINAL)
+    .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 30));
+
+// DIAGNÓSTICO: Verifica se a coleção de imagens não está vazia
+print('Número de imagens encontradas após filtros:', colecao_filtrada.size());
+
+var imagem_base = colecao_filtrada.map(mascaraNuvens).median().clip(roi);
+
+// ENGENHARIA DE FEATURES: Calcula e adiciona os índices espectrais
+var ndwi = imagem_base.normalizedDifference(['B3', 'B8']).rename('NDWI');
+var nbr = imagem_base.normalizedDifference(['B8', 'B12']).rename('NBR');
+var imagem_final_com_indices = imagem_base.addBands([ndwi, nbr]);
+
+// Visualização (SWIR / NIR / Red)
+var visParams = {bands: ['B12', 'B8', 'B4'], min: 0.01, max: 0.4, gamma: 1.5};
+Map.centerObject(roi, 9);
+Map.addLayer(imagem_final_com_indices, visParams, 'Imagem Composta (Agosto 2024)');
+
+// ----------------------------------------------------------------------------
+// ETAPA 3: GERAÇÃO DE PONTOS SEGUROS E EXPORTAÇÃO
+// ----------------------------------------------------------------------------
+
+var TAMANHO_DO_TILE_EM_METROS = RESOLUCAO_ALVO_METROS * DIMENSAO_ALVO_PIXELS;
+var DISTANCIA_BUFFER = - (TAMANHO_DO_TILE_EM_METROS / 2);
+var roi_segura = roi.buffer(DISTANCIA_BUFFER, 10);
+
+Map.addLayer(roi_segura, {color: 'green'}, 'Zona Segura para Pontos');
+
+var pontos_aleatorios = ee.FeatureCollection.randomPoints({
+  region: roi_segura,
+  points: NUMERO_DE_TILES,
+  seed: 42
+});
+Map.addLayer(pontos_aleatorios, {color: 'red'}, 'Pontos Aleatórios Gerados');
+
+// Itera sobre cada ponto para configurar e iniciar a exportação
+var listaDePontos = pontos_aleatorios.toList(NUMERO_DE_TILES);
+for (var i = 0; i < NUMERO_DE_TILES; i++) {
+  var ponto = ee.Feature(listaDePontos.get(i));
+  var regiao_tile = ponto.geometry().buffer(TAMANHO_DO_TILE_EM_METROS / 2).bounds();
+  var nome_arquivo = 'tile_' + i;
+
+  Export.image.toDrive({
+    image: imagem_final_com_indices.toFloat(),
+    description: 'Exportacao_Tile_' + i,
+    folder: PASTA_DRIVE,
+    fileNamePrefix: nome_arquivo,
+    region: regiao_tile,
+    scale: RESOLUCAO_ALVO_METROS,
+    crs: PROJECAO_SAIDA, // <-- Usa a projeção fixa e consistente
+    maxPixels: 1e13
+  });
+}

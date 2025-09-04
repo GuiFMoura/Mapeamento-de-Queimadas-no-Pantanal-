@@ -1,0 +1,14 @@
+# Arquivos do Python
+__pycache__/
+*.pyc
+
+# Ambientes Virtuais
+venv/
+env/
+
+# Arquivos de Notebooks
+.ipynb_checkpoints/
+
+# Arquivos de Sistema
+.DS_Store
+Thumbs.db
